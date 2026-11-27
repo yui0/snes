@@ -1,0 +1,366 @@
+<!doctype html>
+<!--
+  Copyright © 2026 Yuichiro Nakada / Project sfc
+  Licensed under the MIT License (see ../LICENSE)
+-->
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>SFC - SNES Emulator</title>
+<style>
+:root{--bg:#101114;--panel:#1b1d22;--fg:#e6e6e6;--dim:#8a8f98;--accent:#7aa2ff;--line:#2a2d34}
+@media (prefers-color-scheme:light){:root{--bg:#eef0f3;--panel:#fff;--fg:#1c1e22;--dim:#666b75;--accent:#2f5bd8;--line:#d5d8de}}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif}
+body{display:flex;flex-direction:column;align-items:center;padding:0 16px env(safe-area-inset-bottom)}
+header{width:100%;max-width:1100px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 0}
+header h1{font-size:16px;margin:0 auto 0 0;letter-spacing:.04em}
+select{background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font:inherit}
+button,label.btn{background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:6px 12px;font:inherit;cursor:pointer;user-select:none}
+button:hover,label.btn:hover{border-color:var(--accent)}
+button[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+input[type=file]{display:none}
+#stage{position:relative;width:100%;max-width:1100px;display:flex;justify-content:center}
+canvas{background:#000;image-rendering:pixelated;width:min(100%,calc((100vh - 150px)*256/224));max-width:1024px;aspect-ratio:256/224;border:1px solid var(--line);border-radius:4px}
+canvas.smooth{image-rendering:auto}
+#drop{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;color:var(--dim);text-align:center;pointer-events:none;padding:16px}
+#drop b{color:var(--fg);font-size:18px}
+#stage.drag canvas{border-color:var(--accent)}
+#status{width:100%;max-width:1100px;color:var(--dim);font-size:12px;padding:8px 0;min-height:30px}
+#status .warn{color:#e8a33d}
+details{width:100%;max-width:1100px;color:var(--dim);font-size:12px;padding-bottom:16px}
+summary{cursor:pointer}
+table{border-collapse:collapse;margin-top:6px}td{padding:2px 14px 2px 0}
+#touch{display:none;width:100%;max-width:560px;padding:8px 0 16px;touch-action:none;user-select:none}
+@media (pointer:coarse){#touch{display:flex;justify-content:space-between;align-items:center}}
+#touch .g{display:grid;gap:6px}
+#touch .dpad{grid-template-columns:repeat(3,52px);grid-template-rows:repeat(3,52px)}
+#touch .abxy{grid-template-columns:repeat(3,52px);grid-template-rows:repeat(3,52px)}
+#touch .mid{display:flex;flex-direction:column;gap:8px}
+#touch .k{background:var(--panel);border:1px solid var(--line);border-radius:10px;display:flex;align-items:center;justify-content:center;color:var(--dim);font-weight:600}
+#touch .k.on{background:var(--accent);color:#fff}
+#touch .sh{display:flex;justify-content:space-between;width:100%;max-width:560px;gap:8px}
+</style>
+</head>
+<body>
+<header>
+  <h1>SFC <span style="color:var(--dim);font-weight:400">— SNES emulator in C / WebAssembly</span></h1>
+  <label class="btn">ROMを開く<input id="file" type="file" multiple accept=".sfc,.smc,.swc,.fig,.bin,.zip,.rom"></label>
+  <button id="reset">リセット</button>
+  <button id="pause" aria-pressed="false">一時停止</button>
+  <button id="mute" aria-pressed="false">ミュート</button>
+  <button id="smooth" aria-pressed="false">スムージング</button>
+  <select id="slot" title="ステートスロット"><option value="1">スロット1</option><option value="2">スロット2</option><option value="3">スロット3</option><option value="4">スロット4</option></select>
+  <button id="ssave" title="F5">ステート保存</button>
+  <button id="sload" title="F7">ステート読込</button>
+  <button id="full">全画面</button>
+</header>
+<div id="stage">
+  <canvas id="screen" width="256" height="224"></canvas>
+  <div id="drop"><b>ROMファイルをここにドロップ</b><span>.sfc / .smc ファイルを読み込みます（ROMは端末から出ません）。DSP-1/2/3/4・ST010/011 のカートは dsp3.rom 等のファームウェアも同時にドロップ</span></div>
+</div>
+<div id="status"></div>
+<div id="touch">
+  <div class="g dpad">
+    <span></span><div class="k" data-b="UP">▲</div><span></span>
+    <div class="k" data-b="LEFT">◀</div><span></span><div class="k" data-b="RIGHT">▶</div>
+    <span></span><div class="k" data-b="DOWN">▼</div><span></span>
+  </div>
+  <div class="mid"><div class="k" data-b="SELECT" style="padding:8px 14px">SELECT</div><div class="k" data-b="START" style="padding:8px 14px">START</div>
+    <div class="k" data-b="L" style="padding:8px">L</div><div class="k" data-b="R" style="padding:8px">R</div></div>
+  <div class="g abxy">
+    <span></span><div class="k" data-b="X">X</div><span></span>
+    <div class="k" data-b="Y">Y</div><span></span><div class="k" data-b="A">A</div>
+    <span></span><div class="k" data-b="B">B</div><span></span>
+  </div>
+</div>
+<details><summary>キー操作</summary>
+<table>
+<tr><td>十字キー</td><td>方向キー</td></tr>
+<tr><td>A / B</td><td>X / Z</td></tr>
+<tr><td>X / Y</td><td>S / A</td></tr>
+<tr><td>L / R</td><td>Q / W</td></tr>
+<tr><td>START / SELECT</td><td>Enter / Shift</td></tr>
+<tr><td>ステート保存 / 読込</td><td>F5 / F7（スロットは選択式）</td></tr>
+<tr><td>ゲームパッド</td><td>標準マッピングに対応</td></tr>
+</table></details>
+
+<script src="sfc.js"></script>
+<script>
+(() => {
+'use strict';
+const $ = id => document.getElementById(id);
+const canvas = $('screen'), ctx = canvas.getContext('2d', {alpha:false});
+const statusEl = $('status');
+let M = null, romLoaded = false, paused = false, muted = false;
+let title = '', sramKey = null, lastSramSum = 0;
+
+/* ---- joypad bits (see sfc.h) ---- */
+const BIT = {B:0x8000,Y:0x4000,SELECT:0x2000,START:0x1000,UP:0x0800,DOWN:0x0400,LEFT:0x0200,RIGHT:0x0100,A:0x0080,X:0x0040,L:0x0020,R:0x0010};
+const KEYS = {ArrowUp:'UP',ArrowDown:'DOWN',ArrowLeft:'LEFT',ArrowRight:'RIGHT',KeyZ:'B',KeyX:'A',KeyA:'Y',KeyS:'X',KeyQ:'L',KeyW:'R',Enter:'START',ShiftRight:'SELECT',ShiftLeft:'SELECT',Backspace:'SELECT'};
+let keyMask = 0, touchMask = 0;
+addEventListener('keydown', e => { const b = KEYS[e.code]; if (b) { keyMask |= BIT[b]; e.preventDefault(); ensureAudio(); } });
+addEventListener('keyup',   e => { const b = KEYS[e.code]; if (b) { keyMask &= ~BIT[b]; e.preventDefault(); } });
+addEventListener('blur', () => { keyMask = 0; });
+
+/* touch buttons */
+document.querySelectorAll('#touch .k[data-b]').forEach(el => {
+  const m = BIT[el.dataset.b];
+  const set = on => { if (on) touchMask |= m; else touchMask &= ~m; el.classList.toggle('on', on); };
+  el.addEventListener('pointerdown', e => { e.preventDefault(); el.setPointerCapture(e.pointerId); set(true); ensureAudio(); });
+  ['pointerup','pointercancel','lostpointercapture'].forEach(t => el.addEventListener(t, () => set(false)));
+});
+
+function padMask() {
+  let m = keyMask | touchMask;
+  const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+  for (const p of pads) {
+    if (!p || !p.connected) continue;
+    const b = i => p.buttons[i] && p.buttons[i].pressed;
+    if (b(0)) m |= BIT.B; if (b(1)) m |= BIT.A; if (b(2)) m |= BIT.Y; if (b(3)) m |= BIT.X;
+    if (b(4)) m |= BIT.L; if (b(5)) m |= BIT.R; if (b(8)) m |= BIT.SELECT; if (b(9)) m |= BIT.START;
+    if (b(12)) m |= BIT.UP; if (b(13)) m |= BIT.DOWN; if (b(14)) m |= BIT.LEFT; if (b(15)) m |= BIT.RIGHT;
+    const ax = p.axes[0] || 0, ay = p.axes[1] || 0;
+    if (ax < -.5) m |= BIT.LEFT; if (ax > .5) m |= BIT.RIGHT; if (ay < -.5) m |= BIT.UP; if (ay > .5) m |= BIT.DOWN;
+  }
+  return m;
+}
+
+/* ---- audio: 32 kHz stereo int16 from the core, resampled in a worklet ---- */
+class Ring {                       // shared by AudioWorklet and ScriptProcessor fallback
+  constructor(outRate) { this.out = outRate; this.buf = new Float32Array(32000 * 2); this.r = 0; this.w = 0; this.pos = 0; this.last = [0, 0]; }
+  get fill() { return (this.w - this.r) / 2; }   // frames queued
+  push(i16) {
+    const n = this.buf.length;
+    for (let i = 0; i < i16.length; i++) { this.buf[this.w % n] = i16[i] / 32768; this.w++; }
+    if (this.w - this.r > n - 8) this.r = this.w - (n >> 1);   // overflow: drop old audio
+  }
+  pull(L, R) {
+    const n = this.buf.length, target = 2400;                  // ~75 ms
+    const ratio = (32000 / this.out) * (1 + Math.max(-.02, Math.min(.02, (this.fill - target) / 200000)));
+    for (let i = 0; i < L.length; i++) {
+      if (this.fill < 2) { L[i] = R[i] = 0; continue; }
+      const k = (this.r % n), k2 = (this.r + 2) % n, f = this.pos;
+      L[i] = this.buf[k] * (1 - f) + this.buf[k2] * f;
+      R[i] = this.buf[k + 1] * (1 - f) + this.buf[k2 + 1] * f;
+      this.pos += ratio;
+      while (this.pos >= 1) { this.pos -= 1; this.r += 2; }
+    }
+  }
+}
+let actx = null, node = null, ring = null, workletPort = null;
+async function ensureAudio() {
+  if (actx) { if (actx.state === 'suspended') actx.resume(); return; }
+  try {
+    actx = new (window.AudioContext || window.webkitAudioContext)({latencyHint: 'interactive'});
+    ring = new Ring(actx.sampleRate);
+    if (actx.audioWorklet) {
+      const src = `${Ring.toString()}
+        registerProcessor('sfc', class extends AudioWorkletProcessor {
+          constructor(){ super(); this.ring = new Ring(sampleRate); this.port.onmessage = e => this.ring.push(e.data); }
+          process(i, o){ this.ring.pull(o[0][0], o[0][1] || o[0][0]); return true; }
+        });`;
+      const url = URL.createObjectURL(new Blob([src], {type: 'text/javascript'}));
+      await actx.audioWorklet.addModule(url);
+      node = new AudioWorkletNode(actx, 'sfc', {outputChannelCount: [2]});
+      workletPort = node.port;
+    } else {
+      node = actx.createScriptProcessor(2048, 0, 2);
+      node.onaudioprocess = e => ring.pull(e.outputBuffer.getChannelData(0), e.outputBuffer.getChannelData(1));
+    }
+    node.connect(actx.destination);
+  } catch (err) { console.warn('audio unavailable', err); actx = null; }
+}
+function pumpAudio() {
+  const n = M._sfc_audio_pop();
+  if (!n || !actx || muted) return;
+  const p = M._sfc_audio_ptr() >> 1;
+  const chunk = M.HEAP16.slice(p, p + n * 2);
+  if (workletPort) workletPort.postMessage(chunk, [chunk.buffer]); else ring.push(chunk);
+}
+
+/* ---- SRAM persistence ---- */
+function sramView() {
+  const sz = M._sfc_sram_size(); if (!sz) return null;
+  return M.HEAPU8.subarray(M._sfc_sram(), M._sfc_sram() + sz);
+}
+function sramSum(v) { let s = 0; for (let i = 0; i < v.length; i++) s = (s * 31 + v[i]) | 0; return s; }
+function sramLoad() {
+  const v = sramView(); if (!v) return;
+  try {
+    const s = localStorage.getItem(sramKey);
+    if (s) { const b = atob(s); for (let i = 0; i < v.length && i < b.length; i++) v[i] = b.charCodeAt(i); }
+  } catch (e) {}
+  lastSramSum = sramSum(v);
+}
+function sramSave() {
+  if (!romLoaded) return;
+  const v = sramView(); if (!v) return;
+  const sum = sramSum(v); if (sum === lastSramSum) return;
+  lastSramSum = sum;
+  try {
+    let s = ''; for (let i = 0; i < v.length; i += 4096) s += String.fromCharCode.apply(null, v.subarray(i, i + 4096));
+    localStorage.setItem(sramKey, btoa(s));
+  } catch (e) {}
+}
+setInterval(sramSave, 2000);
+addEventListener('pagehide', sramSave);
+
+/* ---- ROM loading ---- */
+const CHIPS = ['', 'DSP-x', 'Super FX', 'OBC1', 'SA-1', 'S-DD1', '拡張チップ', 'C4', 'Seta ST01x', 'DSP-2', 'SPC7110'];
+/* minimal ZIP reader: returns {name, data} of the first SNES ROM (or the largest file) */
+async function unzipRom(buf) {
+  const v = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  let e = buf.length - 22;
+  while (e >= 0 && v.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw new Error('zip: no central directory');
+  const n = v.getUint16(e + 10, true); let p = v.getUint32(e + 16, true);
+  const ents = [];
+  for (let i = 0; i < n; i++) {
+    if (v.getUint32(p, true) !== 0x02014b50) break;
+    const method = v.getUint16(p + 10, true), csize = v.getUint32(p + 20, true), usize = v.getUint32(p + 24, true);
+    const nl = v.getUint16(p + 28, true), el = v.getUint16(p + 30, true), cl = v.getUint16(p + 32, true), off = v.getUint32(p + 42, true);
+    const name = new TextDecoder().decode(buf.subarray(p + 46, p + 46 + nl));
+    ents.push({name, method, csize, usize, off});
+    p += 46 + nl + el + cl;
+  }
+  const isRom = n => /\.(sfc|smc|swc|fig|bin)$/i.test(n);
+  const pick = ents.filter(x => isRom(x.name)).sort((a, b) => b.usize - a.usize)[0] || ents.sort((a, b) => b.usize - a.usize)[0];
+  if (!pick) throw new Error('zip: empty');
+  const lh = pick.off, nl = v.getUint16(lh + 26, true), el = v.getUint16(lh + 28, true);
+  const raw = buf.subarray(lh + 30 + nl + el, lh + 30 + nl + el + pick.csize);
+  if (pick.method === 0) return {name: pick.name, data: raw.slice()};
+  if (pick.method !== 8) throw new Error('zip: unsupported compression');
+  const out = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+  return {name: pick.name, data: out};
+}
+
+let fwData = null;                       // coprocessor firmware (dsp1.rom etc.), kept for later ROM loads
+function applyFirmware() {
+  if (!M || !fwData) return;
+  const p = M._sfc_alloc(fwData.length); M.HEAPU8.set(fwData, p);
+  M._sfc_set_firmware(p, fwData.length); M._sfc_free(p);
+}
+async function handleFiles(list) {
+  const files = [...list];
+  for (const f of files.filter(f => /\.rom$/i.test(f.name))) {
+    fwData = new Uint8Array(await f.arrayBuffer());
+    applyFirmware();
+    if (romLoaded) { M._sfc_reset(); statusEl.textContent = f.name + ' を読み込みました'; }
+  }
+  const rom = files.find(f => !/\.rom$/i.test(f.name));
+  if (rom) await loadRom(rom);
+}
+async function loadRom(file) {
+  if (!M) return;
+  sramSave();
+  let data = new Uint8Array(await file.arrayBuffer());
+  let shown = file.name;
+  if (/\.zip$/i.test(file.name) || (data[0] === 0x50 && data[1] === 0x4b)) {
+    try { const z = await unzipRom(data); data = z.data; shown = file.name + ' / ' + z.name; }
+    catch (err) { statusEl.innerHTML = '<span class="warn">zip を展開できません: ' + err.message + '</span>'; return; }
+  }
+  const p = M._sfc_alloc(data.length); M.HEAPU8.set(data, p);
+  const rc = M._sfc_load(p, data.length); M._sfc_free(p);
+  applyFirmware();
+  if (rc) { statusEl.innerHTML = '<span class="warn">ROMを読み込めませんでした</span>'; return; }
+  title = M.UTF8ToString ? M.UTF8ToString(M._sfc_title()) : '';
+  sramKey = 'sfc-sram:' + data.length + ':' + title;
+  M._sfc_reset(); sramLoad();
+  romLoaded = true; paused = false; $('pause').setAttribute('aria-pressed', 'false');
+  $('drop').style.display = 'none';
+  const chip = M._sfc_chip();
+  statusEl.innerHTML = `${shown} — ${title || '(no title)'} · ${M._sfc_is_pal() ? 'PAL' : 'NTSC'} · ${(data.length >> 10)}KB` +
+    (!M._sfc_chip_ok() ? (M._sfc_firmware_name()
+      ? ` · <span class="warn">${CHIPS[chip]} のファームウェア ${M.UTF8ToString(M._sfc_firmware_name())} も一緒にドロップしてください</span>`
+      : ` · <span class="warn">${CHIPS[chip]} は未対応です（正しく動作しない場合があります）</span>`) : '');
+  ensureAudio();
+}
+$('file').addEventListener('change', e => { if (e.target.files.length) handleFiles(e.target.files); e.target.value = ''; });
+const stage = $('stage');
+['dragenter','dragover'].forEach(t => stage.addEventListener(t, e => { e.preventDefault(); stage.classList.add('drag'); }));
+['dragleave','drop'].forEach(t => stage.addEventListener(t, e => { e.preventDefault(); stage.classList.remove('drag'); }));
+stage.addEventListener('drop', e => { if (e.dataTransfer.files.length) handleFiles(e.dataTransfer.files); });
+document.addEventListener('dragover', e => e.preventDefault());
+document.addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length) handleFiles(e.dataTransfer.files); });
+
+$('reset').onclick = () => { if (romLoaded) { sramSave(); M._sfc_reset(); sramLoad(); } };
+$('pause').onclick = e => { paused = !paused; e.currentTarget.setAttribute('aria-pressed', paused); };
+$('mute').onclick = e => { muted = !muted; e.currentTarget.setAttribute('aria-pressed', muted); };
+$('smooth').onclick = e => { const on = canvas.classList.toggle('smooth'); e.currentTarget.setAttribute('aria-pressed', on); };
+$('full').onclick = () => { (stage.requestFullscreen || stage.webkitRequestFullscreen || (()=>{})).call(stage); };
+
+
+/* ---- save states (IndexedDB, gzip when available) ---- */
+function idb() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('sfc-states', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('s');
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+}
+async function idbPut(k, v) { const d = await idb(); return new Promise((res, rej) => { const t = d.transaction('s', 'readwrite'); t.objectStore('s').put(v, k); t.oncomplete = res; t.onerror = () => rej(t.error); }); }
+async function idbGet(k) { const d = await idb(); return new Promise((res, rej) => { const q = d.transaction('s').objectStore('s').get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); }
+async function pipeBytes(bytes, stream) {
+  const rs = new Blob([bytes]).stream().pipeThrough(stream);
+  return new Uint8Array(await new Response(rs).arrayBuffer());
+}
+const slotKey = () => 'st:' + sramKey + ':' + $('slot').value;
+function flash(msg) { const o = statusEl.innerHTML; statusEl.textContent = msg; setTimeout(() => { statusEl.innerHTML = o; }, 1500); }
+async function saveState() {
+  if (!romLoaded) return;
+  try {
+    const cap = M._sfc_state_size(), p = M._sfc_alloc(cap);
+    const n = M._sfc_state_save(p);
+    let data = M.HEAPU8.slice(p, p + n); M._sfc_free(p);
+    if (typeof CompressionStream !== 'undefined') data = await pipeBytes(data, new CompressionStream('gzip'));
+    await idbPut(slotKey(), data);
+    flash('スロット' + $('slot').value + ' にステートを保存しました');
+  } catch (e) { flash('ステートの保存に失敗しました'); console.warn(e); }
+}
+async function loadState() {
+  if (!romLoaded) return;
+  try {
+    let data = await idbGet(slotKey());
+    if (!data) { flash('スロット' + $('slot').value + ' は空です'); return; }
+    if (data[0] === 0x1f && data[1] === 0x8b) data = await pipeBytes(data, new DecompressionStream('gzip'));
+    const p = M._sfc_alloc(data.length); M.HEAPU8.set(data, p);
+    const rc = M._sfc_state_load(p, data.length); M._sfc_free(p);
+    flash(rc === 0 ? 'ステートを読み込みました' : 'ステートを読み込めません (rc=' + rc + ')');
+  } catch (e) { flash('ステートの読込に失敗しました'); console.warn(e); }
+}
+$('ssave').onclick = saveState; $('sload').onclick = loadState;
+addEventListener('keydown', e => { if (e.code === 'F5') { e.preventDefault(); saveState(); } else if (e.code === 'F7') { e.preventDefault(); loadState(); } });
+
+/* ---- main loop ---- */
+let last = 0, acc = 0, fpsT = 0, fpsN = 0, img = null;
+function frame(t) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(100, t - last); last = t;
+  if (!romLoaded || paused) return;
+  const period = 1000 / (M._sfc_is_pal() ? 50.007 : 60.0988);
+  acc += dt;
+  let n = 0;
+  M._sfc_set_pad(0, padMask());
+  while (acc >= period && n < 4) { M._sfc_run_frame(); pumpAudio(); acc -= period; n++; }
+  if (acc > period * 4) acc = 0;
+  if (!n) return;
+  const w = M._sfc_width(), h = M._sfc_height();
+  if (canvas.height !== h) { canvas.height = h; canvas.style.aspectRatio = '256/' + h; img = null; }
+  const fb = M._sfc_framebuffer();
+  if (!img || img.data.buffer !== M.HEAPU8.buffer) img = new ImageData(new Uint8ClampedArray(M.HEAPU8.buffer, fb, w * h * 4), w, h);
+  ctx.putImageData(img, 0, 0);
+  fpsN += n;
+  if (t - fpsT > 1000) { canvas.title = (fpsN * 1000 / (t - fpsT)).toFixed(1) + ' fps'; fpsT = t; fpsN = 0; }
+}
+
+SfcModule().then(m => {
+  M = m;
+  statusEl.textContent = '準備完了。ROMファイルを開いてください。';
+  requestAnimationFrame(frame);
+}).catch(e => { statusEl.innerHTML = '<span class="warn">sfc.js が見つかりません。<code>make web</code> を実行してください。</span>'; });
+})();
+</script>
+</body>
+</html>
